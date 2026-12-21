@@ -12,13 +12,13 @@ SLIPPAGE_BPS=${2:-50}
 
 NOW=$(cast block latest -f timestamp)
 AMOUNT_IN=$(cast parse-units "$AMOUNT" 6)
+BALANCE=$(cast call "$USDC" 'balanceOf(address)(uint256)' "$VAULT" --json | jq -r '.[0]')
+[ "$(echo "$AMOUNT_IN > 0 && $AMOUNT_IN <= $BALANCE" | bc)" = 1 ] || {
+  echo "The vault holds $(cast format-units "$BALANCE" 6) USDC. Pick an amount up to that." >&2; exit 1; }
 
-# Minimum ETH out from the Chainlink ETH/USD feed, counting 1 USDC as 1 USD.
-ROUND=$(cast call "$ETH_USD_FEED" 'latestRoundData()(uint80,int256,uint256,uint256,uint80)' --json)
-PRICE=$(jq -r '.[1]' <<<"$ROUND")
-UPDATED=$(jq -r '.[3]' <<<"$ROUND")
-[ "$((NOW - UPDATED))" -le 86400 ] || { echo "Chainlink price is more than a day old" >&2; exit 1; }
-MIN_OUT=$(echo "$AMOUNT_IN * 10^20 * (10000 - $((10#$SLIPPAGE_BPS))) / ($PRICE * 10000)" | BC_LINE_LENGTH=0 bc)
+MIN_OUT=$(minimum_eth "$AMOUNT_IN" "$((10#$SLIPPAGE_BPS))")
+REASON=$(refusal "$POLICY" "$INTERACTION" "[$AMOUNT_IN,$MIN_OUT,$((NOW + 300))]" "$((NOW + 300))")
+[ -z "$REASON" ] || { echo "Refused on chain. $REASON" >&2; exit 1; }
 
 mkdir -p "$BUILD_DIR"
 jq -n --arg safe "$VAULT" --arg id "$INTERACTION" --arg policy "$POLICY" \

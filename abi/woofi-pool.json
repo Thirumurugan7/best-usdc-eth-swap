@@ -1,0 +1,76 @@
+[
+  {
+    "type": "function",
+    "name": "query",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "fromToken"
+      },
+      {
+        "type": "address",
+        "name": "toToken"
+      },
+      {
+        "type": "uint256",
+        "name": "fromAmount"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "paused",
+    "stateMutability": "view",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "swap",
+    "stateMutability": "nonpayable",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "fromToken"
+      },
+      {
+        "type": "address",
+        "name": "toToken"
+      },
+      {
+        "type": "uint256",
+        "name": "fromAmount"
+      },
+      {
+        "type": "uint256",
+        "name": "minToAmount"
+      },
+      {
+        "type": "address",
+        "name": "to"
+      },
+      {
+        "type": "address",
+        "name": "rebateTo"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256"
+      }
+    ]
+  }
+]

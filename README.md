@@ -1,98 +1,87 @@
 # best-usdc-eth-swap
 
-A Lambdascript for an agent that swaps USDC to ETH on Arbitrum One. One transaction quotes Uniswap V3, SushiSwap V3 and LFJ on chain, swaps on the one that pays the most, and leaves native ETH in the vault.
+An AI agent that trades from a Chainwall vault on Arbitrum One, built to stay safe when the agent is tricked or its private key leaks.
 
-The USDC sits in a Chainwall vault. The agent's EOA signs the swap and pays the gas, and it never holds the funds.
+The agent swaps USDC to ETH. Its EOA signs and pays gas, but the funds sit in the vault, and three Lambdascripts on chain decide what that key can do:
 
-The script is [`lambdascript/best-usdc-eth-swap.ls`](lambdascript/best-usdc-eth-swap.ls).
+| Lambdascript | Role |
+| --- | --- |
+| [`best-usdc-eth-swap.ls`](lambdascript/best-usdc-eth-swap.ls) | The swap. Quotes Uniswap V3, SushiSwap V3 and WOOFi, uses the best one and keeps the ETH in the vault |
+| [`agent-guard.ls`](lambdascript/agent-guard.ls) | The limits. Runs before every agent call: this swap only, 5,000 USDC a day, at most 1% below Chainlink |
+| [`vault-withdraw.ls`](lambdascript/vault-withdraw.ls) | Withdrawals. Admin only |
+
+## See it attacked
+
+```sh
+ollama pull qwen3:8b
+FORK_RPC_URL=https://your-arbitrum-rpc demo/run.sh
+```
+
+This runs on a local fork of Arbitrum One with a real model and real pools. A web page tricks the agent into sending the funds away, then its private key leaks. [`DEMO.md`](DEMO.md) walks through each part.
 
 ## Requirements
 
 - [Chainwall CLI](https://github.com/okcontract/chainwall-cli-arbitrum) 0.4.0
 - [Foundry](https://getfoundry.sh) (`cast` and `anvil`)
-- `jq` and `bc`
+- `jq`, `bc` and Python 3
+- For the agent: [Ollama](https://ollama.com), or any OpenAI-compatible API with tool calling
 - An Arbitrum One RPC endpoint
 
-## Try it on a fork
+## Run the tests on a fork
 
-This deploys a Chainwall instance on a local fork of Arbitrum One, runs the three scripts below and swaps 1,000 USDC against the real pools. It spends nothing and uses its own temporary Chainwall profile.
+This deploys a Chainwall instance on a local fork of Arbitrum One, runs the scripts below against the real pools, and checks that 22 bad calls and bad configurations are refused. It does not need a model. It spends nothing and uses its own temporary Chainwall profile.
 
 ```sh
 FORK_RPC_URL=https://your-arbitrum-rpc test/fork.sh
 ```
 
-It prints `PASS` at the end. The first swap can take a few minutes, because the fork downloads pool state as it goes.
+Two more tests cover each DEX winning in turn, and changes after launch: new limits, a replaced agent key, the daily reset and timelocks.
+
+```sh
+FORK_RPC_URL=https://your-arbitrum-rpc test/routes.sh
+FORK_RPC_URL=https://your-arbitrum-rpc test/lifecycle.sh
+```
+
+Each prints `PASS` at the end. Allow a few minutes for 1,000 USDC, because the fork downloads pool state as it goes. A larger amount, for example `test/fork.sh 100000`, reads far more state and can take 20 minutes.
 
 ## Run it on Arbitrum One
 
-### 1. Select your Chainwall instance
+Follow [`MAINNET.md`](MAINNET.md). It covers the keys, the instance, a small first swap and how to stop the agent.
 
-If you already have an instance, select its profile and go to step 2:
+| Script | Signer | What it does |
+| --- | --- | --- |
+| `scripts/1-setup.sh` | admin | Permissions, catalog, price feeds and the vault |
+| `scripts/2-publish.sh` | admin | Publishes the three Lambdascripts |
+| `scripts/check.sh` | none | Checks permissions, catalog, limits and published bytecode |
+| `scripts/balance.sh` | none | Shows the vault balance |
+| `scripts/3-swap.sh 1000 [BPS]` | agent | Swaps 1,000 USDC, 50 bps slippage by default |
+| `scripts/4-withdraw.sh TO eth\|usdc AMOUNT\|all` | admin | Withdraws from the vault |
 
-```sh
-chainwall profile use YOUR_PROFILE
-```
+The swap script sets the minimum ETH out from the Chainlink ETH/USD price, counting 1 USDC as 1 USD. The quote expires after 5 minutes.
 
-Otherwise import an admin key, deploy an instance, then read and accept the terms:
+## What the permission check covers
 
-```sh
-cast wallet import admin --interactive
-chainwall profile create agent-swap
-chainwall profile use agent-swap
-chainwall config set chain 42161
-chainwall config set rpc_url https://your-arbitrum-rpc
-chainwall deploy --owner YOUR_ADMIN_ADDRESS --salt "agent swap" --no-auth-accounts --account admin
-chainwall terms document --out terms.md
-chainwall terms accept-terms --document-file terms.md --account admin
-```
+Setup reuses a group or policy only if it grants exactly what this setup needs. `scripts/check.sh` applies the same rules at any time:
 
-If the terms download fails, add `--ipfs-gateway https://gateway.pinata.cloud/ipfs` to that command.
+- The agent group holds only the agent, and the admin group holds only the admin.
+- Each policy needs one approval from its own group. No other policy accepts the agent.
+- The agent has no admin role and no capability besides execute. It does not own or belong to a catalog org used here.
+- Every catalog entry is active and points to the expected address.
+- The guard on the agent policy matches this repo and the limits in `.env`.
+- Both published scripts match this repo, with no flags and no linked scripts.
 
-### 2. Add the agent key
+## How the guard works
 
-```sh
-cast wallet import agent --interactive
-cast wallet address --account agent
-```
+`agent-guard.ls` is a policy program. Chainwall runs it before every call made under the agent policy, and a revert stops the call.
 
-Send the agent address a little ETH on Arbitrum One for gas.
+1. It accepts only the published swap, for this vault, with no native value.
+2. It prices the USDC and ETH with the Chainlink feeds in the Registry. A price older than 25 hours is refused, and so is any price while the Arbitrum sequencer is down.
+3. It requires the swap's minimum ETH out to be at most `MAX_LOSS_BPS` below that price. The swap then reverts unless the vault receives at least that minimum.
+4. It adds the amount to a daily meter in the Registry and refuses anything over `DAILY_USDC`.
 
-### 3. Fill in `.env`
+Only the admin can change or remove it. To change a limit, edit `.env` and run `scripts/2-publish.sh` again.
 
-```sh
-cp .env.example .env
-```
-
-Set `RPC_URL`, `ADMIN_ADDRESS` and `AGENT_ADDRESS`. The signer lines already match the key names used above. For an agent that runs unattended, add `--password-file /path/to/file` to `AGENT_SIGNER`.
-
-### 4. Set up permissions, catalog and vault
-
-```sh
-scripts/1-setup.sh
-```
-
-This adds the agent to a group with a one-approval policy, registers the tokens, pools and routers, and creates the vault. It prints the vault address. Running it again skips whatever already exists.
-
-### 5. Publish the script
-
-```sh
-scripts/2-publish.sh
-```
-
-If your instance has timelocks on, steps 4 and 5 can queue actions. Approve and execute those before you continue.
-
-### 6. Fund the vault and swap
-
-Send USDC (`0xaf88d065e77c8cC2239327C5EDb3A432268e5831`) to the vault address, then:
-
-```sh
-scripts/3-swap.sh 1000      # 1,000 USDC, 0.5% slippage
-scripts/3-swap.sh 1000 100  # 1,000 USDC, 1% slippage
-```
-
-The script sets the minimum ETH out from the Chainlink ETH/USD price, counting 1 USDC as 1 USD. The quote expires after 5 minutes.
-
-## How the Lambdascript works
+## How the swap works
 
 | Argument | Meaning |
 | --- | --- |
@@ -101,7 +90,7 @@ The script sets the minimum ETH out from the Chainlink ETH/USD price, counting 1
 | `$arg2` | Quote expiry, Unix seconds |
 
 1. It checks the policy, the vault, the arguments and the expiry.
-2. It reads a quote from each DEX and keeps the highest. The DEX is packed into the low bits of that number (`4 * quote + id`), so the script carries one value on the VM stack.
+2. It reads a quote from each DEX and keeps the highest. WOOFi refuses to quote when its price is over 2 minutes old, so the script checks that first and skips WOOFi if needed. The DEX is packed into the low bits of that number (`4 * quote + id`), so the script carries one value on the VM stack.
 3. It reverts if the best quote is below `$arg1`.
 4. It swaps on that DEX and checks that the vault received at least the quoted amount.
 5. It unwraps the WETH to ETH.
@@ -110,19 +99,25 @@ Any failed check reverts the whole transaction.
 
 ## Fork results
 
-Each run swapped 1,000 USDC on an Arbitrum One fork on 17 December 2026.
+`test/routes.sh` swaps 1,000 USDC with the guard on and checks that the vault receives exactly the winning quote. On 20 December 2026 it gave:
 
-| Best quote | ETH received | Gas |
-| --- | --- | --- |
-| Uniswap V3 | 0.719498 | 4.8M |
-| SushiSwap V3 | 0.719117 | 7.2M |
-| LFJ | 0.414609 | 16.8M |
+| Situation | Winner | ETH received | Gas |
+| --- | --- | --- | --- |
+| Market prices | WOOFi | 0.648381 | 3.6M |
+| WOOFi's price is stale | Uniswap V3 | 0.648069 | 3.5M |
+| Only SushiSwap has liquidity | SushiSwap V3 | 0.647365 | 8.3M |
+| No DEX has a fair price | none | refused | |
 
-Uniswap won at market prices. For the other two rows, the catalog entries of the better-priced pools were pointed at a thin pool on the fork. `test/fork.sh` runs the market price case.
+For the last two rows, the catalog entries of the other pools were pointed at an almost empty pool on the fork, which also raises the gas.
 
 ## Limits
 
-- **Agent key:** whoever holds it chooses the amount and the minimum ETH out. The ETH always stays in the vault, but a bad minimum allows a bad price. Add a policy program with a USDC budget and a price floor before funding the vault with real size.
-- **Pools:** the script checks one fixed pool per DEX: the 0.05% pools on Uniswap and SushiSwap, and the 10 bin step pool on LFJ. The LFJ pool is thin.
+- **A leaked agent key can still swap within the limits.** With the defaults, bad prices cost at most about 50 USDC a day against Chainlink. The thief can also turn up to 5,000 USDC a day into ETH and take the ETH in the agent's own wallet. Remove the agent as soon as you notice.
+- **The day starts at 00:00 UTC.** The meter resets then, so one daily limit can be used just before midnight and another just after.
+- **The admin key has no such limits.** It can withdraw everything and change the rules.
+- **Other interactions:** the agent can run only the swap, but other users of the same instance could run other interactions against this vault. Each of those must check `$subjectPolicy` and `$subjectVault`. `scripts/check.sh` counts them, but it does not review them.
+- **Quotes can block a swap:** if a Uniswap or SushiSwap quote reverts, the whole swap reverts. WOOFi also refuses trades above its own size limits.
+- **WOOFi was hacked in March 2024**, when an attacker manipulated its WOO price on Arbitrum. The script uses its current pool, sends USDC only within a swap, and reverts unless the vault gets at least the quote and the minimum. If you do not want it, remove the WOOFi parts from the script and the catalog.
+- **Pools:** the script checks one fixed pool per DEX: the 0.05% pools on Uniswap and SushiSwap, and WOOFi's single pool.
 - **Quoter:** Lambdascript reads are view-only, so the V3 quotes come from Uniswap's [view-only quoter](https://github.com/Uniswap/view-quoter-v3). Its README says it is not audited.
 - **Vault type:** these scripts create and use an OKAccount. A Safe needs the `--via safe` or `--via module` route, which is untested here.

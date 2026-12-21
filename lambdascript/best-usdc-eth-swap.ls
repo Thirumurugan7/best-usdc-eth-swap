@@ -14,11 +14,12 @@
       @token(circle/usdc), @token(weth/weth), $arg0, @contract(sushi/usdc-weth-500), 500, 0
     }) + 1,
     let bestV3 = if(uniswap > sushi, uniswap, sushi),
-    let lfj = {
-      let quote = $readWords(@contract(lfj/weth-usdc-10), 0xe77366f8, {$arg0, 0}, [0, 1]),
-      if(quote[0] == 0, 4 * quote[1], 0)
+    let woofi = {
+      let price = $readWords(@contract(woofi/oracle), 0xaea91078, {$address(@token(weth/weth))}, [0, 1]),
+      if(price[1] == 1 && @contract(woofi/pool).paused() == 0,
+        4 * @contract(woofi/pool).query(@token(circle/usdc), @token(weth/weth), $arg0), 0)
     },
-    if(bestV3 > lfj, bestV3, lfj)
+    if(bestV3 > woofi, bestV3, woofi)
   },
   let venue = route % 4,
   let quoted = $idiv(route, 4),
@@ -39,8 +40,8 @@
     }),
     $require(@token(circle/usdc).allowance($this, @contract(sushi/swap-router)) == 0)
   }, {
-    $require(@token(circle/usdc).transfer(@contract(lfj/weth-usdc-10), $arg0)),
-    @contract(lfj/weth-usdc-10).swap(0, $this)
+    $require(@token(circle/usdc).transfer(@contract(woofi/pool), $arg0)),
+    @contract(woofi/pool).swap(@token(circle/usdc), @token(weth/weth), $arg0, $arg1, $this, $this)
   })),
 
   let received = @token(weth/weth).balanceOf($this) - wethBefore,

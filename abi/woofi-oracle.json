@@ -1,0 +1,23 @@
+[
+  {
+    "type": "function",
+    "name": "price",
+    "stateMutability": "view",
+    "inputs": [
+      {
+        "type": "address",
+        "name": "base"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "priceOut"
+      },
+      {
+        "type": "bool",
+        "name": "feasible"
+      }
+    ]
+  }
+]
